@@ -1,75 +1,69 @@
-// STARFALL PROSPECTOR — navigation: destination selection + route readout.
-// Every route shows FUEL TO ARRIVE + ETA + RESERVE before the player
-// commits, so a route is a decision with a price on it.
-import { CFG } from './config.js';
-import { dist } from './sector.js';
+// Navigation: route costs, fuel/ETA/reserve for a destination, inter-system jumps.
+// A route is a decision because fuel is the clock: every leg shows its price.
+import { legFuel, routeFuel, systemById, nearestDepot } from './sector.js';
+import { chartSystem, addLog, addCredits, maxFuel } from './state.js';
 
-// Pick the nearest point of interest of a kind, or a specific object.
-export function findTarget(G, kind, id) {
-  if (id) {
-    const site = G.sector.sites.find((s) => s.id === id);
-    if (site) return { kind: 'site', obj: site, x: site.x, y: site.y };
-    const sys = G.sector.systems.find((s) => s.id === id);
-    if (sys) return { kind: 'system', obj: sys, x: sys.x, y: sys.y };
-  }
-  return null;
+export { legFuel, routeFuel };
+
+// Cost to fly to a system: {fuel, etaSeconds, reserve} or null if unreachable.
+export function routeCost(G, targetId) {
+  const r = routeFuel(G.sector, G.ship.system, targetId);
+  if (!r) return null;
+  const eta = Math.round(r.fuel * 2.4); // ~2.4 s of burn per fuel unit, incl. coasting
+  const reserve = Math.max(0, Math.round(G.ship.fuel - r.fuel));
+  return { fuel: r.fuel, eta, reserve, path: r.path };
 }
 
-// Fuel for one leg of distance d: ~55% of the trip under thrust +
-// life support the whole way. Shared by routeTo and the return-leg readout.
-export function legFuel(d) {
-  const burn = (CFG.FUEL_BURN_THRUST * 0.55 + CFG.FUEL_BURN_LIFE) * (d / 190);
-  return Math.ceil(burn);
+// Cheapest return leg from a system back to any depot.
+export function returnLeg(G, fromId) {
+  return nearestDepot(G.sector, fromId); // {fuel, path, system} or null
 }
 
-// Route cost from the ship to a point: distance, ETA at cruise speed,
-// fuel to arrive (thrust + life support over the trip), and reserve left.
-export function routeTo(G, x, y) {
-  const d = dist(G.ship.x, G.ship.y, x, y);
-  const cruise = 190; // typical cruise speed with drag
-  const eta = d / cruise;
-  const fuel = legFuel(d);
-  return { d: Math.round(d), eta, fuel, reserve: Math.max(0, Math.round(G.ship.fuel - fuel)) };
+// Adjacent systems with their route costs, for the nav panel (J).
+export function adjacentSystems(G) {
+  const adj = G.sector.adjacency[G.ship.system] || [];
+  return adj.map((id) => {
+    const sys = systemById(G.sector, id);
+    return { id, name: sys.name, cost: routeCost(G, id) };
+  });
 }
 
-export function fmtTime(s) {
-  const m = Math.floor(s / 60);
-  const sec = Math.floor(s % 60);
-  return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+// Jump to an adjacent system: pay the leg, advance the clock, chart on arrival.
+export function jump(G, targetId) {
+  const adj = G.sector.adjacency[G.ship.system] || [];
+  if (!adj.includes(targetId)) return { ok: false, why: 'No direct route' };
+  const fuel = legFuel(G.sector, G.ship.system, targetId);
+  if (G.ship.fuel < fuel) return { ok: false, why: `Need ${fuel} fuel, have ${Math.floor(G.ship.fuel)}` };
+  G.ship.fuel -= fuel;
+  G.ship.system = targetId;
+  G.ship.x = 0; G.ship.y = 0; G.ship.vx = 0; G.ship.vy = 0;
+  G.time += 12; // transit time
+  G.stats.jumps++;
+  G.docked = false;
+  chartSystem(G, targetId);
+  const sys = systemById(G.sector, targetId);
+  addLog(G, `Jumped to ${sys.name} (−${fuel} fuel)`);
+  return { ok: true, fuel };
 }
 
-// Autopilot braking assist: when the player holds B near a target, kill
-// velocity toward it so the ship arrives slow enough to survey.
-export function brakeAssist(G, dt) {
-  const t = G.target;
-  if (!t) return;
-  const d = dist(G.ship.x, G.ship.y, t.x, t.y);
-  const speed = Math.hypot(G.ship.vx, G.ship.vy);
-  if (d < 260 && speed > 40) {
-    const k = Math.exp(-2.2 * dt);
-    G.ship.vx *= k;
-    G.ship.vy *= k;
-  }
+// Dock at a depot: refuel (paid) and repair.
+export function dock(G) {
+  const sys = systemById(G.sector, G.ship.system);
+  if (!sys || !sys.depot) return { ok: false, why: 'No depot in this system' };
+  const d = Math.hypot(G.ship.x - sys.depot.x, G.ship.y - sys.depot.y);
+  if (d > 90) return { ok: false, why: 'Fly to the depot pad' };
+  G.docked = true;
+  return { ok: true };
 }
 
-// Cycle the target with Tab: nearest un-surveyed revealed site, then the
-// nearest system, then clear. Mouse click on a site/system also targets it.
-export function cycleTarget(G) {
-  const revealed = G.sector.sites.filter((s) => s.revealed && !s.done);
-  revealed.sort((a, b) => dist(G.ship.x, G.ship.y, a.x, a.y) - dist(G.ship.x, G.ship.y, b.x, b.y));
-  if (revealed.length > 0) {
-    const cur = G.target && G.target.kind === 'site' ? G.target.obj.id : null;
-    const idx = revealed.findIndex((s) => s.id === cur);
-    const next = revealed[(idx + 1) % revealed.length];
-    G.target = { kind: 'site', obj: next, x: next.x, y: next.y };
-    return;
-  }
-  const uncharted = G.sector.systems.filter((s) => !s.charted);
-  if (uncharted.length > 0) {
-    uncharted.sort((a, b) => dist(G.ship.x, G.ship.y, a.x, a.y) - dist(G.ship.x, G.ship.y, b.x, b.y));
-    const sys = uncharted[0];
-    G.target = { kind: 'system', obj: sys, x: sys.x, y: sys.y };
-    return;
-  }
-  G.target = null;
+export function refuel(G, amount = maxFuel(G) - G.ship.fuel) {
+  const room = maxFuel(G) - G.ship.fuel;
+  const buy = Math.min(amount, room);
+  const price = buy * 4;
+  if (buy <= 0) return { ok: false, why: 'Tank full' };
+  if (G.ship.credits < price) return { ok: false, why: `Need ${price} cr` };
+  G.ship.credits -= price;
+  G.ship.fuel += buy;
+  addLog(G, `Refuelled +${Math.round(buy)} fuel −${price} cr`, 'good');
+  return { ok: true, bought: buy, price };
 }

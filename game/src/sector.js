@@ -1,130 +1,114 @@
-// STARFALL PROSPECTOR — sector generation.
-// Authored route graph (SYSTEMS in config.js) + seeded decoration, so the
-// sector is always feasible: a depot within reach of every leg, every
-// system reachable, exactly 60 sites. Same seed => same sector.
-import { CFG, SYSTEMS, OUTPOST_SYSTEMS, PLANET_KINDS, SITE_TYPES } from './config.js';
+// Sector generation: exactly 12 systems, 24 planets, 60 sites, one authored
+// route graph. Deterministic from the seed — the same seed, the same sector.
+import { SYSTEMS, EDGES, PLANET_TYPES, SITE_TYPES, SITE_TYPE_ORDER, SITE_NAMES, WORLD_W, WORLD_H } from './config.js';
 import { makeRng } from './random.js';
 
-const PLANET_NAMES = [
-  'Io', 'Rhea', 'Tethys', 'Mimas', 'Dione', 'Enceladus', 'Titan', 'Europa',
-  'Ganymede', 'Callisto', 'Phobos', 'Deimos', 'Charon', 'Triton', 'Nereid',
-  'Proteus', 'Larissa', 'Despina', 'Galatea', 'Thalassa', 'Naiad', 'Opal',
-  'Beryl', 'Quartz',
-];
-
-const SITE_PREFIX = [
-  'Kappa', 'Sigma', 'Vega', 'Lyra', 'Draco', 'Corvus', 'Aquila', 'Cygnus',
-  'Orion', 'Perseus', 'Andromeda', 'Cassiopeia', 'Hydra', 'Leo', 'Scorpius',
-];
+export function dist(ax, ay, bx, by) { return Math.hypot(ax - bx, ay - by); }
 
 export function buildSector(seed) {
   const rng = makeRng(seed);
-  const systems = SYSTEMS.map((s, i) => {
-    const planets = [];
-    // The depot pad sits at (+150,-120) from the star (~192u out). A planet
-    // on that bearing would sit on the pad and graze every parked ship, so
-    // re-roll angles that land within 180u of the pad.
-    const depotAng = Math.atan2(-120, 150);
-    for (let p = 0; p < CFG.PLANETS_PER_SYSTEM; p++) {
-      const kind = PLANET_KINDS[(i * 2 + p * 3) % PLANET_KINDS.length];
-      let ang = rng.range(0, Math.PI * 2);
-      const dist = 190 + p * 130 + rng.range(-20, 20);
-      if (OUTPOST_SYSTEMS.includes(i)) {
-        let guard = 0;
-        while (guard++ < 8) {
-          const px = s.x + Math.cos(ang) * dist;
-          const py = s.y + Math.sin(ang) * dist;
-          if (Math.hypot(px - (s.x + 150), py - (s.y - 120)) >= 180) break;
-          ang = depotAng + Math.PI + rng.range(-0.9, 0.9);
-        }
-      }
-      planets.push({
-        id: `p${i}_${p}`,
-        name: PLANET_NAMES[(i * 2 + p) % PLANET_NAMES.length],
-        kind: kind.kind,
-        r: kind.r,
-        c1: kind.c1, c2: kind.c2, c3: kind.c3,
-        x: s.x + Math.cos(ang) * dist,
-        y: s.y + Math.sin(ang) * dist,
-        system: i,
-      });
-    }
-    return {
-      id: i, name: s.name, x: s.x, y: s.y, hue: s.hue, kind: s.kind,
-      radius: 430, charted: false, planets,
-      outpost: OUTPOST_SYSTEMS.includes(i),
-    };
-  });
-
-  // Exactly 60 sites, 5 per system, placed near (but not on) planets.
-  const sites = [];
-  let n = 0;
-  for (let i = 0; i < CFG.SYSTEMS; i++) {
-    for (let k = 0; k < CFG.SITES_PER_SYSTEM; k++) {
-      const t = SITE_TYPES[(i + k * 2 + (k === 4 ? 1 : 0)) % SITE_TYPES.length];
-      // One relic per system at most: force slot 4 to relic only in 3 systems.
-      const type = (k === 4 && (i === 2 || i === 5 || i === 8))
-        ? SITE_TYPES[5]
-        : (k === 4 ? SITE_TYPES[(i + 1) % 5] : t);
+  const systems = SYSTEMS.map((s, si) => {
+    const planets = [0, 1].map((pi) => {
+      const t = PLANET_TYPES[(si * 2 + pi) % PLANET_TYPES.length];
       const ang = rng.range(0, Math.PI * 2);
-      const dist = rng.range(120, 380);
-      const px = systems[i].x + Math.cos(ang) * dist;
-      const py = systems[i].y + Math.sin(ang) * dist;
-      sites.push({
-        id: `s${n}`,
-        name: `${SITE_PREFIX[n % SITE_PREFIX.length]}-${100 + n}`,
-        type: type.type, res: type.res, amount: type.amount,
-        credits: type.credits,
-        x: Math.max(60, Math.min(CFG.WORLD_W - 60, px)),
-        y: Math.max(60, Math.min(CFG.WORLD_H - 60, py)),
-        system: i, done: false, revealed: i === 0, // home system starts revealed
-        starfall: false,
-      });
-      n++;
-    }
-  }
-
-  // Asteroid fields: seeded clusters that drift slowly. One field sits
-  // between HELIX and KESTREL as the early shortcut risk.
-  const asteroids = [];
-  const fields = [
-    { x: 780, y: 380, n: 14, r: 260 },
-    { x: 2300, y: 1100, n: 18, r: 320 },
-    { x: 1500, y: 1400, n: 12, r: 240 },
-    { x: 3100, y: 1100, n: 16, r: 300 },
-    { x: 900, y: 2100, n: 12, r: 240 },
-  ];
-  for (const f of fields) {
-    for (let i = 0; i < f.n; i++) {
-      const a = rng.range(0, Math.PI * 2);
-      const d = rng.range(0, f.r);
-      asteroids.push({
-        x: f.x + Math.cos(a) * d, y: f.y + Math.sin(a) * d,
-        r: rng.range(7, 16), vx: rng.range(-6, 6), vy: rng.range(-6, 6),
-        rot: rng.range(0, Math.PI * 2), vr: rng.range(-0.4, 0.4),
-        field: true,
-      });
-    }
-  }
-
-  // Background stars: fixed per seed, drawn in parallax layers.
-  const stars = [];
-  for (let i = 0; i < 420; i++) {
-    stars.push({
-      x: rng.range(0, CFG.WORLD_W), y: rng.range(0, CFG.WORLD_H),
-      s: rng.range(0.6, 2.2), layer: rng.int(0, 2), tw: rng.range(0, Math.PI * 2),
+      const r = rng.range(180, 520);
+      return {
+        id: `${s.id}-P${pi + 1}`,
+        name: `${s.name} ${pi === 0 ? 'Prime' : 'Minor'}`,
+        type: t.type, color: t.color, ring: t.ring,
+        x: Math.cos(ang) * r, y: Math.sin(ang) * r * 0.75,
+        radius: t.type === 'gas giant' || t.type === 'ringed' ? 64 : 44,
+      };
     });
+    // Five sites per system, placed away from the planets.
+    const sites = [0, 1, 2, 3, 4].map((k) => {
+      const type = SITE_TYPE_ORDER[(si * 5 + k) % SITE_TYPE_ORDER.length];
+      const base = SITE_TYPES[type];
+      let x = 0, y = 0, ok = false, tries = 0;
+      while (!ok && tries < 40) {
+        tries++;
+        x = rng.range(-WORLD_W / 2 + 80, WORLD_W / 2 - 80);
+        y = rng.range(-WORLD_H / 2 + 80, WORLD_H / 2 - 80);
+        ok = planets.every((p) => dist(x, y, p.x, p.y) > p.radius + 90);
+      }
+      const n = si * 5 + k + 1;
+      return {
+        id: `S${String(n).padStart(2, '0')}`,
+        name: `${SITE_NAMES[(n * 7) % SITE_NAMES.length]} ${base.label}`,
+        type, system: s.id, x, y,
+        value: base.base + rng.int(0, 90),
+        surveyed: false, revealed: false, starfall: false,
+        radius: type === 'relic' ? 16 : 12,
+      };
+    });
+    // One depot pad per depot system, near the centre.
+    const depot = s.depot ? { x: -560, y: -380 } : null;
+    // A few drifting asteroids per system for collision texture.
+    const asteroids = [0, 1, 2, 3].map(() => ({
+      x: rng.range(-700, 700), y: rng.range(-500, 500),
+      r: rng.range(10, 22), vx: rng.range(-8, 8), vy: rng.range(-6, 6),
+    }));
+    return { ...s, planets, sites, depot, asteroids, charted: false, cleared: false };
+  });
+  const edges = EDGES.map(([a, b]) => ({ a, b }));
+  const adjacency = {};
+  systems.forEach((s) => { adjacency[s.id] = []; });
+  edges.forEach(({ a, b }) => { adjacency[a].push(b); adjacency[b].push(a); });
+  return { systems, edges, adjacency, seed };
+}
+
+export function systemById(sector, id) { return sector.systems.find((s) => s.id === id); }
+
+export function siteById(sector, id) {
+  for (const s of sector.systems) {
+    const f = s.sites.find((x) => x.id === id);
+    if (f) return f;
   }
-
-  return { seed, systems, sites, asteroids, stars, starfallCount: 0 };
+  return null;
 }
 
-// Distance helpers (shared by several systems).
-export const dist = (ax, ay, bx, by) => Math.hypot(ax - bx, ay - by);
-export const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+export function allSites(sector) { return sector.systems.flatMap((s) => s.sites); }
 
-// An outpost depot sits at a fixed offset from its system's star — every
-// distance check (docking, respawn, drawing) uses this one position.
-export function depotPos(sys) {
-  return { x: sys.x + 150, y: sys.y - 120 };
+export function legFuel(sector, aId, bId) {
+  const a = systemById(sector, aId), b = systemById(sector, bId);
+  if (!a || !b) return null;
+  const d = dist(a.x, a.y, b.x, b.y);
+  return Math.max(4, Math.round(d / 12));
 }
+
+// Fuel for the cheapest path (Dijkstra over the authored graph).
+export function routeFuel(sector, fromId, toId) {
+  const best = { [fromId]: 0 };
+  const prev = {};
+  const open = [fromId];
+  while (open.length) {
+    open.sort((x, y) => best[x] - best[y]);
+    const cur = open.shift();
+    if (cur === toId) break;
+    for (const nb of sector.adjacency[cur] || []) {
+      const c = best[cur] + legFuel(sector, cur, nb);
+      if (best[nb] === undefined || c < best[nb]) {
+        best[nb] = c; prev[nb] = cur;
+        if (!open.includes(nb)) open.push(nb);
+      }
+    }
+  }
+  if (best[toId] === undefined) return null;
+  const path = [toId];
+  let cur = toId;
+  while (prev[cur]) { cur = prev[cur]; path.unshift(cur); }
+  return { fuel: best[toId], path };
+}
+
+export function nearestDepot(sector, fromId) {
+  let best = null;
+  for (const s of sector.systems) {
+    if (!s.depot) continue;
+    const r = routeFuel(sector, fromId, s.id);
+    if (r && (!best || r.fuel < best.fuel)) best = { ...r, system: s.id };
+  }
+  return best;
+}
+
+export function countCharted(sector) { return sector.systems.filter((s) => s.charted).length; }
+export function countSurveyed(sector) { return allSites(sector).filter((s) => s.surveyed).length; }

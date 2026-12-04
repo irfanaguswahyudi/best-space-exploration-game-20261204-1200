@@ -1,103 +1,57 @@
-// STARFALL PROSPECTOR — procedural WebAudio: no audio assets, everything
-// is synthesized. All calls are safe before any user gesture (the context
-// resumes on first input) and safe in headless Chrome.
+// Procedural WebAudio: thrust hum, scan ping, discovery chime, flare alarm.
+// No audio files, no network — everything is synthesized.
 let ctx = null;
+let hum = null;
+let humGain = null;
 let muted = false;
-let thrustNodes = null;
 
-function ac() {
-  if (ctx) return ctx;
-  try {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return null;
-    ctx = new AC();
-    return ctx;
-  } catch {
-    return null;
+function ensure() {
+  if (typeof window === 'undefined') return null;
+  if (!ctx) {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      ctx = new AC();
+    } catch { return null; }
   }
+  if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+  return ctx;
 }
 
-export function resumeAudio() {
-  const c = ac();
-  if (c && c.state === 'suspended') c.resume().catch(() => {});
+export function setMuted(m) { muted = m; if (humGain) humGain.gain.value = 0; }
+export function isMuted() { return muted; }
+
+export function setThrust(on) {
+  if (muted) { if (humGain) humGain.gain.value = 0; return; }
+  const ac = ensure();
+  if (!ac) return;
+  if (on && !hum) {
+    hum = ac.createOscillator();
+    hum.type = 'sawtooth';
+    hum.frequency.value = 55;
+    humGain = ac.createGain();
+    humGain.gain.value = 0.0;
+    hum.connect(humGain).connect(ac.destination);
+    hum.start();
+  }
+  if (humGain) humGain.gain.value = on ? 0.05 : 0.0;
 }
 
-export function toggleMute() {
-  muted = !muted;
-  if (thrustNodes) stopThrust();
-  return muted;
+function blip(freq, dur, type = 'sine', vol = 0.12, when = 0) {
+  if (muted) return;
+  const ac = ensure();
+  if (!ac) return;
+  const t0 = ac.currentTime + when;
+  const o = ac.createOscillator();
+  const g = ac.createGain();
+  o.type = type; o.frequency.value = freq;
+  g.gain.setValueAtTime(vol, t0);
+  g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+  o.connect(g).connect(ac.destination);
+  o.start(t0); o.stop(t0 + dur + 0.02);
 }
 
-function tone(freq, dur, type = 'sine', gain = 0.12, when = 0) {
-  const c = ac();
-  if (!c || muted) return;
-  try {
-    const t = c.currentTime + when;
-    const o = c.createOscillator();
-    const g = c.createGain();
-    o.type = type;
-    o.frequency.setValueAtTime(freq, t);
-    g.gain.setValueAtTime(0, t);
-    g.gain.linearRampToValueAtTime(gain, t + 0.01);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    o.connect(g).connect(c.destination);
-    o.start(t);
-    o.stop(t + dur + 0.05);
-  } catch { /* audio is cosmetic */ }
-}
-
-export function sfxScan() {
-  tone(880, 0.5, 'sine', 0.10);
-  tone(1320, 0.4, 'sine', 0.06, 0.08);
-}
-
-export function sfxDiscovery() {
-  tone(523, 0.18, 'triangle', 0.14);
-  tone(659, 0.18, 'triangle', 0.14, 0.09);
-  tone(784, 0.35, 'triangle', 0.14, 0.18);
-}
-
-export function sfxContract() {
-  tone(392, 0.15, 'square', 0.07);
-  tone(523, 0.3, 'square', 0.07, 0.1);
-}
-
-export function sfxAlarm() {
-  tone(220, 0.4, 'sawtooth', 0.10);
-  tone(220, 0.4, 'sawtooth', 0.10, 0.5);
-}
-
-export function sfxHit() {
-  tone(90, 0.25, 'sawtooth', 0.16);
-}
-
-export function sfxClick() {
-  tone(660, 0.06, 'square', 0.05);
-}
-
-export function startThrust() {
-  const c = ac();
-  if (!c || muted || thrustNodes) return;
-  try {
-    const o = c.createOscillator();
-    const g = c.createGain();
-    const f = c.createBiquadFilter();
-    o.type = 'sawtooth';
-    o.frequency.setValueAtTime(55, c.currentTime);
-    f.type = 'lowpass';
-    f.frequency.setValueAtTime(320, c.currentTime);
-    g.gain.setValueAtTime(0.05, c.currentTime);
-    o.connect(f).connect(g).connect(c.destination);
-    o.start();
-    thrustNodes = { o, g };
-  } catch { /* cosmetic */ }
-}
-
-export function stopThrust() {
-  if (!thrustNodes) return;
-  try {
-    thrustNodes.g.gain.setValueAtTime(0, ctx.currentTime);
-    thrustNodes.o.stop(ctx.currentTime + 0.1);
-  } catch { /* cosmetic */ }
-  thrustNodes = null;
-}
+export function playScan() { blip(880, 0.35, 'sine', 0.1); blip(1320, 0.25, 'sine', 0.06, 0.08); }
+export function playDiscovery() { blip(523, 0.2, 'sine', 0.12); blip(659, 0.2, 'sine', 0.12, 0.09); blip(784, 0.35, 'sine', 0.12, 0.18); }
+export function playAlarm() { blip(220, 0.3, 'square', 0.07); blip(220, 0.3, 'square', 0.07, 0.35); }
+export function playDock() { blip(392, 0.25, 'triangle', 0.1); }
+export function playJump() { blip(330, 0.4, 'sine', 0.1); blip(660, 0.3, 'sine', 0.08, 0.15); }

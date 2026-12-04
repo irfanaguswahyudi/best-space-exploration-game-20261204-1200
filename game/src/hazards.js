@@ -1,118 +1,79 @@
-// STARFALL PROSPECTOR — hazards: the solar flare cycle + starfall.
-// A flare is a decision, not a surprise: 30 s of warning, shelter is any
-// planet or outpost within 280u, and the flare's aftermath is the game's
-// signature — starfall fields that open shortcuts and rich sites.
-import { CFG } from './config.js';
-import { dist, depotPos } from './sector.js';
-import { hasUpgrade, logEvent } from './state.js';
+// Hazards: solar flare countdown, shelter-or-risk calls, asteroid drift.
+// A flare caught in the open hurts; a flare survived opens starfall riches.
+import { FLARE_PERIOD, FLARE_WARN, FLARE_DAMAGE } from './config.js';
+import { systemById } from './sector.js';
+import { addLog, rescue, loseShip } from './state.js';
 import { damageHull } from './physics.js';
+import { starfallReveal } from './scan.js';
 
+// Advance the flare clock by dt. Returns 'warn' | 'hit' | null.
 export function stepFlare(G, dt) {
   const f = G.flare;
-  if (f.active) {
-    // The flare is hitting right now (3 s of burn).
-    f.active -= dt;
-    if (f.active <= 0) {
-      f.active = 0;
-      f.nextIn = CFG.FLARE_PERIOD;
-      spawnStarfall(G);
-    }
-    return;
+  if (G.over || G.screen !== 'play') return null;
+  const prev = f.nextAt;
+  f.nextAt -= dt;
+  if (prev > FLARE_WARN && f.nextAt <= FLARE_WARN && f.nextAt > 0) {
+    addLog(G, `SOLAR FLARE IN ${Math.ceil(f.nextAt)}s — seek shelter at a depot`, 'warn');
+    G.banner = { title: 'SOLAR FLARE INCOMING', sub: 'Shelter at a depot or take the hit', t: 3 };
+    return 'warn';
   }
-  if (f.warnIn > 0) {
-    f.warnIn -= dt;
-    if (f.warnIn <= 0) {
-      f.warnIn = 0;
-      flareHits(G);
+  if (f.nextAt <= 0) {
+    f.count++;
+    f.nextAt = FLARE_PERIOD;
+    f.warnAt = FLARE_PERIOD - FLARE_WARN;
+    const sys = systemById(G.sector, G.ship.system);
+    const sheltered = !!(sys && sys.depot && Math.hypot(G.ship.x - sys.depot.x, G.ship.y - sys.depot.y) < 140);
+    f.sheltered = sheltered;
+    if (sheltered) {
+      addLog(G, 'Flare weathered in shelter — no damage', 'good');
+    } else {
+      damageHull(G, FLARE_DAMAGE, 'CAUGHT IN THE OPEN BY A SOLAR FLARE');
+      addLog(G, `Solar flare hit! −${FLARE_DAMAGE} hull`, 'bad');
+      G.banner = { title: 'FLARE HIT −22 HULL', sub: 'Shelter at a depot next time', t: 3 };
     }
-    return;
-  }
-  f.nextIn -= dt;
-  if (f.nextIn <= CFG.FLARE_WARN) {
-    f.warnIn = CFG.FLARE_WARN;
-    f.nextIn = 0;
-    logEvent(G, `SOLAR FLARE INCOMING — ${CFG.FLARE_WARN}s. Shelter near a planet or outpost!`, 'bad');
-    G.fx.banner = { text: 'SOLAR FLARE INCOMING', sub: 'Shelter near a planet or outpost — 30 s', t: 0 };
-  }
-}
-
-function sheltered(G) {
-  for (const sys of G.sector.systems) {
-    if (dist(G.ship.x, G.ship.y, sys.x, sys.y) < CFG.SHELTER_RADIUS) return sys;
-    // A depot IS shelter: an outpost's pad counts, not just its star.
-    if (sys.outpost) {
-      const dp = depotPos(sys);
-      if (dist(G.ship.x, G.ship.y, dp.x, dp.y) < CFG.SHELTER_RADIUS) return sys;
-    }
-    for (const p of sys.planets) {
-      if (dist(G.ship.x, G.ship.y, p.x, p.y) < CFG.SHELTER_RADIUS) return p;
-    }
+    starfallReveal(G);
+    return 'hit';
   }
   return null;
 }
 
+// Seconds until the next flare. Negative while the warning is live.
+export function flareIn(G) { return Math.max(0, G.flare.nextAt); }
+
+// Seconds for the ship to reach the nearest depot pad at cruise speed.
 export function shelterEta(G) {
-  let best = Infinity;
-  for (const sys of G.sector.systems) {
-    best = Math.min(best, dist(G.ship.x, G.ship.y, sys.x, sys.y) - CFG.SHELTER_RADIUS);
-    if (sys.outpost) {
-      const dp = depotPos(sys);
-      best = Math.min(best, dist(G.ship.x, G.ship.y, dp.x, dp.y) - CFG.SHELTER_RADIUS);
-    }
-    for (const p of sys.planets) {
-      best = Math.min(best, dist(G.ship.x, G.ship.y, p.x, p.y) - CFG.SHELTER_RADIUS);
-    }
-  }
-  if (best <= 0) return 0;
-  return best / 190; // seconds at cruise speed
+  const sys = systemById(G.sector, G.ship.system);
+  if (!sys || !sys.depot) return null;
+  const d = Math.hypot(G.ship.x - sys.depot.x, G.ship.y - sys.depot.y);
+  return Math.max(1, Math.round(d / 90));
 }
 
-function flareHits(G) {
-  G.flare.count++;
-  const shelter = sheltered(G);
-  G.flare.active = 3;
-  if (shelter) {
-    logEvent(G, `FLARE HIT — sheltered behind ${shelter.name || 'the outpost'}. No damage.`, 'good');
-    G.fx.banner = { text: 'FLARE WEATHERED', sub: 'Sheltered — no damage', t: 0 };
-  } else {
-    const dmg = Math.round(CFG.DMG_FLARE_OPEN * (hasUpgrade(G, 'shields') ? 0.5 : 1));
-    logEvent(G, `FLARE HIT — caught in open space! HULL -${dmg}.`, 'bad');
-    G.fx.banner = { text: 'FLARE HIT — CAUGHT IN OPEN SPACE', sub: `Hull -${dmg}`, t: 0 };
-    damageHull(G, dmg, 'FLARE — caught in open space');
+// Drift asteroids slowly so the field feels alive.
+export function stepAsteroids(G, dt) {
+  const sys = systemById(G.sector, G.ship.system);
+  if (!sys) return;
+  for (const a of sys.asteroids) {
+    a.x += a.vx * dt; a.y += a.vy * dt;
+    if (a.x < -780) a.x = 780;
+    if (a.x > 780) a.x = -780;
+    if (a.y < -580) a.y = 580;
+    if (a.y > 580) a.y = -580;
   }
-  G.fx.shake = Math.max(G.fx.shake, 0.5);
 }
 
-// After every flare: 2–3 starfall sites appear near the ship's region,
-// rich and one-time — and one asteroid field clears, opening a shortcut.
-function spawnStarfall(G) {
-  const rng = Math.random; // gameplay variety only; spawned sites are fixed once placed
-  const count = 2 + Math.floor(rng() * 2);
-  let spawned = 0;
-  for (let i = 0; i < count; i++) {
-    const sys = G.sector.systems[Math.floor(rng() * G.sector.systems.length)];
-    const a = rng() * Math.PI * 2;
-    const d = 150 + rng() * 220;
-    const type = i === 0 ? 'relic cache' : (rng() < 0.5 ? 'anomaly' : 'ore vein');
-    const res = type === 'relic cache' ? 'relic' : type === 'anomaly' ? 'data' : 'ore';
-    const amount = res === 'relic' ? 1 : res === 'data' ? 14 : 18;
-    const credits = res === 'relic' ? 250 : res === 'data' ? 110 : 60;
-    G.sector.sites.push({
-      id: `sf${G.sector.starfallCount}_${i}`,
-      name: `STARFALL-${G.sector.starfallCount}${String.fromCharCode(65 + i)}`,
-      type, res, amount, credits,
-      x: Math.max(60, Math.min(CFG.WORLD_W - 60, sys.x + Math.cos(a) * d)),
-      y: Math.max(60, Math.min(CFG.WORLD_H - 60, sys.y + Math.sin(a) * d)),
-      system: sys.id, done: false, revealed: true, starfall: true,
-    });
-    spawned++;
+// Called by the main loop after each step: resolve pending loss / rescue.
+export function resolveOutcomes(G) {
+  if (G.pendingLoss && !G.over) {
+    const { cause, fix } = G.pendingLoss;
+    G.pendingLoss = null;
+    loseShip(G, cause, fix);
+    return 'lost';
   }
-  G.sector.starfallCount++;
-  // Clear the nearest asteroid field: the shortcut the flare opened.
-  G.sector.asteroids = G.sector.asteroids.filter((a) => {
-    const d = dist(a.x, a.y, G.ship.x, G.ship.y);
-    return d > 700;
-  });
-  logEvent(G, `STARFALL — the flare scattered ${spawned} rich debris field${spawned > 1 ? 's' : ''} and cleared a lane. New sites on the map!`, 'good');
-  G.fx.banner = { text: `STARFALL — ${spawned} RICH FIELDS REVEALED`, sub: 'Debris cleared a shortcut lane', t: 0 };
+  if (!G.over && G.ship.fuel <= 0 && Math.hypot(G.ship.vx, G.ship.vy) < 4 && !G.rescuePending) {
+    G.rescuePending = true;
+    rescue(G);
+    G.rescuePending = false;
+    return 'rescued';
+  }
+  return null;
 }

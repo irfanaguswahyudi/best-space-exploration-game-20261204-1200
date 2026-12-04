@@ -1,158 +1,126 @@
-// STARFALL PROSPECTOR — tuning, rosters, score weights, palette.
-// Every number the game balances on lives here, so a balance fix is one edit.
-export const CFG = {
-  // Canvas (native pixels). The game is laid out for exactly this size:
-  // the judge fits the cover in 768x480, and 1280x800 fills it exactly.
-  W: 1280,
-  H: 800,
-  // World (sector) size in world units.
-  WORLD_W: 4200,
-  WORLD_H: 2800,
-  // HUD layout (native px) — the D1 cover layout.
-  TOP_H: 56,
-  RES_H: 80,
-  LEFT_W: 224,
-  RIGHT_W: 264,
-  BOT_H: 132,
-  // World viewport inside the HUD rails.
-  VIEW: { x: 224, y: 136, w: 792, h: 532 },
-  // Ship.
-  SHIP_THRUST: 150, // world units / s^2
-  SHIP_TURN: 3.4, // rad / s
-  SHIP_MAX_SPEED: 280,
-  SHIP_DRAG: 0.10, // /s, soft cap on speed
-  SHIP_RADIUS: 13,
-  // Fuel: the clock. Thrust burn + life-support trickle, always.
-  FUEL_TANK: 100,
-  FUEL_BURN_THRUST: 1.7, // per second at full thrust
-  FUEL_BURN_LIFE: 0.05, // per second, always
-  FUEL_SCAN_COST: 2,
-  FUEL_REFUEL_PRICE: 2, // credits per unit at an outpost
-  FUEL_RESCUE: 50, // fuel restored by a rescue
-  // Hull / damage.
-  HULL_MAX: 100,
-  DMG_ASTEROID: 8,
-  DMG_FLARE_OPEN: 25,
-  HULL_RESCUE: 60, // hull after a rescue
-  // Scan / survey.
-  SCAN_RANGE: 700,
-  SCAN_COOLDOWN: 8, // s
-  SURVEY_TIME: 3, // s, holding at a site
-  SURVEY_RANGE: 95,
-  // Flare cycle.
-  FLARE_PERIOD: 150, // s between flares
-  FLARE_WARN: 30, // s of warning before it hits
-  SHELTER_RADIUS: 280, // near a planet or outpost = sheltered
-  // Sector counts — exact denominators, never "60+".
-  SYSTEMS: 12,
-  PLANETS_PER_SYSTEM: 2,
-  SITES_TOTAL: 60,
-  SITES_PER_SYSTEM: 5,
-  OUTPOSTS: 4,
-  // Economy.
-  PRICE_ORE: 6,
-  PRICE_ICE: 4,
-  PRICE_DATA: 12,
-  RESCUE_CREDITS: 150,
-  START_CREDITS: 120,
-  // Score weights (lifetime-earned basis: spending never punishes).
-  SCORE_SYSTEM: 800,
-  SCORE_SITE: 420,
-  SCORE_CONTRACT: 1200,
-  SCORE_RELIC: 2000,
-  SCORE_CREDIT_DIV: 10,
-};
+// STARFALL PROSPECTOR — tuning, rosters, palettes, score weights.
+// Top-down 2D space exploration: fly, scan, survey, spend, survive the flare.
+export const VIEW_W = 1280;
+export const VIEW_H = 800;
+export const SEED = 20261204;
+export const WORLD_W = 1600;
+export const WORLD_H = 1200;
 
-// The 12 systems: authored route graph. Positions are fixed so the sector
-// is always feasible (a depot within reach of every leg); seeded jitter
-// only decorates. Names are original.
+// Ship tuning
+export const FUEL_MAX = 100;
+export const HULL_MAX = 100;
+export const CARGO_MAX = 100;
+export const THRUST = 260; // px/s^2 at full thrust
+export const BURN_THRUST = 1.75; // fuel/s at full thrust
+export const BURN_LIFE = 0.05; // fuel/s life-support trickle
+export const DRAG = 0.12; // velocity damping /s
+export const SHIP_RADIUS = 14;
+export const SCAN_RANGE = 260; // base scanner range (px)
+export const SURVEY_RANGE = 70; // must be this close to survey
+export const SURVEY_TIME = 2.0; // seconds to survey a site
+export const DOCK_RANGE = 90; // distance to dock at an outpost
+
+// Score weights (SURVEY SCORE = systems*800 + sites*420 + contracts*1200
+// + relics*2000 + creditsEarned/10). Lifetime earned, never current bank.
+export const SCORE = { system: 800, site: 420, contract: 1200, relic: 2000 };
+
+// Flare cycle: warning starts 30 s before the hit, then a hit every 120 s.
+export const FLARE_PERIOD = 120;
+export const FLARE_WARN = 30;
+export const FLARE_DAMAGE = 22; // hull lost if caught in the open
+
 export const SYSTEMS = [
-  { name: 'HELIX', x: 420, y: 420, hue: 210, kind: 'blue giant' },
-  { name: 'KESTREL', x: 1150, y: 330, hue: 30, kind: 'orange dwarf' },
-  { name: 'VESTA', x: 1900, y: 380, hue: 45, kind: 'yellow star' },
-  { name: 'NEREID', x: 2650, y: 340, hue: 190, kind: 'ice giant' },
-  { name: 'ORISON', x: 3400, y: 420, hue: 280, kind: 'violet star' },
-  { name: 'TALON', x: 3900, y: 950, hue: 0, kind: 'red giant' },
-  { name: 'MERIDIAN', x: 3450, y: 1500, hue: 160, kind: 'green dwarf' },
-  { name: 'CALYX', x: 2700, y: 1900, hue: 320, kind: 'pink giant' },
-  { name: 'BRAE', x: 1900, y: 2050, hue: 90, kind: 'white dwarf' },
-  { name: 'SOLENNE', x: 1150, y: 1850, hue: 240, kind: 'blue dwarf' },
-  { name: 'AURELIA', x: 450, y: 1500, hue: 55, kind: 'gold star' },
-  { name: 'KEPLER-9', x: 800, y: 1000, hue: 200, kind: 'deep field' },
+  { id: 'SOLENNE', name: 'Solenne', x: 100, y: 350, depot: true, palette: ['#f7c948', '#e8833a', '#7ec8e3'] },
+  { id: 'BRAE', name: 'Brae', x: 240, y: 220, depot: false, palette: ['#c96f4a', '#8a5a3b', '#d9a05b'] },
+  { id: 'VESTA', name: 'Vesta', x: 260, y: 480, depot: true, palette: ['#9fd8e8', '#5b8fb9', '#e8f4f8'] },
+  { id: 'TALON', name: 'Talon', x: 420, y: 140, depot: false, palette: ['#e85d3d', '#f7b731', '#7a2e1d'] },
+  { id: 'NEREID', name: 'Nereid', x: 430, y: 420, depot: false, palette: ['#7fb3d5', '#2e86ab', '#a8dadc'] },
+  { id: 'KESTREL', name: 'Kestrel', x: 560, y: 260, depot: false, palette: ['#b388eb', '#7b2fbe', '#e0aaff'] },
+  { id: 'ORPHEUS', name: 'Orpheus', x: 580, y: 520, depot: false, palette: ['#ff9f43', '#c44569', '#f8c471'] },
+  { id: 'LYRA', name: 'Lyra', x: 700, y: 150, depot: false, palette: ['#a3e635', '#3f6212', '#d9f99d'] },
+  { id: 'MERIDIAN', name: 'Meridian', x: 720, y: 400, depot: true, palette: ['#f472b6', '#9d174d', '#fbcfe8'] },
+  { id: 'HALCYON', name: 'Halcyon', x: 850, y: 280, depot: true, palette: ['#38bdf8', '#0369a1', '#bae6fd'] },
+  { id: 'ZEPHYR', name: 'Zephyr', x: 870, y: 540, depot: false, palette: ['#facc15', '#a16207', '#fef08a'] },
+  { id: 'CALDER', name: 'Calder', x: 960, y: 420, depot: false, palette: ['#ef4444', '#7f1d1d', '#fca5a5'] },
 ];
 
-// Outposts (refuel depots) sit at these systems.
-export const OUTPOST_SYSTEMS = [0, 3, 6, 9]; // HELIX, NEREID, MERIDIAN, SOLENNE
-
-// Planet archetypes: drawn, distinct, one per planet.
-export const PLANET_KINDS = [
-  { kind: 'banded giant', r: 86, c1: '#c98f4e', c2: '#8a5a2e', c3: '#e8c890' },
-  { kind: 'cratered moon', r: 52, c1: '#9aa0a8', c2: '#6e737b', c3: '#c9ced4' },
-  { kind: 'ice world', r: 64, c1: '#bfe3f2', c2: '#7fb8d8', c3: '#eef8ff' },
-  { kind: 'lava world', r: 58, c1: '#e05a2a', c2: '#7a1e08', c3: '#ffb347' },
-  { kind: 'ocean world', r: 70, c1: '#2a6fd8', c2: '#123a7a', c3: '#7fd4ff' },
-  { kind: 'desert world', r: 62, c1: '#d8a860', c2: '#9a6a30', c3: '#f2d8a0' },
-  { kind: 'ringed world', r: 72, c1: '#b08ad8', c2: '#6a4a9a', c3: '#d8c0f2' },
-  { kind: 'toxic world', r: 56, c1: '#8ab84a', c2: '#4a6a1e', c3: '#c8e88a' },
+// Authored route graph: every system reachable, no dead ends, a few cross-links.
+export const EDGES = [
+  ['SOLENNE', 'BRAE'], ['SOLENNE', 'VESTA'], ['BRAE', 'TALON'], ['BRAE', 'NEREID'],
+  ['VESTA', 'NEREID'], ['TALON', 'KESTREL'], ['NEREID', 'KESTREL'], ['NEREID', 'ORPHEUS'],
+  ['KESTREL', 'LYRA'], ['KESTREL', 'MERIDIAN'], ['ORPHEUS', 'MERIDIAN'], ['LYRA', 'HALCYON'],
+  ['MERIDIAN', 'HALCYON'], ['MERIDIAN', 'ZEPHYR'], ['HALCYON', 'CALDER'], ['ZEPHYR', 'CALDER'],
+  ['VESTA', 'ORPHEUS'], ['TALON', 'LYRA'],
 ];
 
-// Survey site types. yield: what a survey pays, once.
-export const SITE_TYPES = [
-  { type: 'ore vein', res: 'ore', amount: 14, credits: 40 },
-  { type: 'ice field', res: 'ice', amount: 16, credits: 30 },
-  { type: 'data cache', res: 'data', amount: 8, credits: 70 },
-  { type: 'anomaly', res: 'data', amount: 12, credits: 90 },
-  { type: 'wreck', res: 'ore', amount: 10, credits: 110 },
-  { type: 'relic cache', res: 'relic', amount: 1, credits: 200 },
+export const PLANET_TYPES = [
+  { type: 'gas giant', color: '#d9a05b', ring: true },
+  { type: 'ice world', color: '#bfe8f5', ring: false },
+  { type: 'lava world', color: '#e85d3d', ring: false },
+  { type: 'desert', color: '#c96f4a', ring: false },
+  { type: 'ocean', color: '#3d7ea6', ring: false },
+  { type: 'cratered moon', color: '#9a9a9a', ring: false },
+  { type: 'ringed', color: '#e8c97a', ring: true },
+  { type: 'jungle', color: '#6a994e', ring: false },
+  { type: 'barren', color: '#8a7a66', ring: false },
+  { type: 'storm', color: '#b388eb', ring: false },
 ];
 
-// 9 ship upgrades, bought at any outpost.
-export const UPGRADES = [
-  { id: 'tank', name: 'AUX TANK', desc: '+50 max fuel', cost: 220, apply: 'tank' },
-  { id: 'engine', name: 'ION DRIVE II', desc: '+25% thrust', cost: 300, apply: 'engine' },
-  { id: 'scanner', name: 'DEEP SCANNER', desc: '+350 scan range', cost: 260, apply: 'scanner' },
-  { id: 'shields', name: 'DEFLECTORS', desc: 'damage -50%', cost: 340, apply: 'shields' },
-  { id: 'cargo', name: 'CARGO RACKS', desc: '+40 cargo', cost: 180, apply: 'cargo' },
-  { id: 'drill', name: 'CORE DRILL', desc: 'survey 2x faster', cost: 280, apply: 'drill' },
-  { id: 'scoop', name: 'FUEL SCOOP', desc: 'scan costs no fuel', cost: 200, apply: 'scoop' },
-  { id: 'plating', name: 'ABLATIVE PLATE', desc: '+50 max hull', cost: 320, apply: 'plating' },
-  { id: 'beacon', name: 'SURVEY BEACON', desc: 'sites pay +25%', cost: 380, apply: 'beacon' },
-];
-
-// 18 contracts. Each: unique id, goal, payout, deadline (mission seconds
-// after acceptance). Goals are checked on game events; a contract can be
-// re-accepted after it fails — nothing softlocks.
-export const CONTRACTS = [
-  { id: 'c01', name: 'CHART HELIX', goal: 'systems', n: 1, payout: 150, deadline: 300 },
-  { id: 'c02', name: 'FIRST FIVE', goal: 'sites', n: 5, payout: 200, deadline: 420 },
-  { id: 'c03', name: 'ORE HAUL', goal: 'ore', n: 20, payout: 260, deadline: 480 },
-  { id: 'c04', name: 'ICE RUN', goal: 'ice', n: 20, payout: 220, deadline: 480 },
-  { id: 'c05', name: 'DATA HUNT', goal: 'data', n: 12, payout: 300, deadline: 540 },
-  { id: 'c06', name: 'RELIC SEEKER', goal: 'relics', n: 1, payout: 500, deadline: 600 },
-  { id: 'c07', name: 'HALF THE MAP', goal: 'systems', n: 6, payout: 600, deadline: 900 },
-  { id: 'c08', name: 'SITE SWEEP', goal: 'sites', n: 15, payout: 550, deadline: 900 },
-  { id: 'c09', name: 'DEEP ORE', goal: 'ore', n: 50, payout: 600, deadline: 900 },
-  { id: 'c10', name: 'COLD CHAIN', goal: 'ice', n: 45, payout: 550, deadline: 900 },
-  { id: 'c11', name: 'ARCHIVE', goal: 'data', n: 30, payout: 650, deadline: 960 },
-  { id: 'c12', name: 'TWIN RELICS', goal: 'relics', n: 2, payout: 900, deadline: 1080 },
-  { id: 'c13', name: 'NINE SYSTEMS', goal: 'systems', n: 9, payout: 900, deadline: 1200 },
-  { id: 'c14', name: 'THIRTY SITES', goal: 'sites', n: 30, payout: 900, deadline: 1200 },
-  { id: 'c15', name: 'MASTER HAULER', goal: 'ore', n: 90, payout: 900, deadline: 1320 },
-  { id: 'c16', name: 'DATA BROKER', goal: 'data', n: 50, payout: 950, deadline: 1320 },
-  { id: 'c17', name: 'ELEVEN SYSTEMS', goal: 'systems', n: 11, payout: 1200, deadline: 1500 },
-  { id: 'c18', name: 'GRAND SURVEY', goal: 'sites', n: 60, payout: 2000, deadline: 1800 },
-];
-
-export const PALETTE = {
-  bg: '#04060f',
-  panel: 'rgba(8,14,30,0.88)',
-  panelLine: '#2a3f66',
-  text: '#dfe8ff',
-  dim: '#8fa3c8',
-  faint: '#5a6c92',
-  accent: '#ffd34d',
-  cyan: '#4dd8ff',
-  green: '#5ae08a',
-  red: '#ff5a5a',
-  orange: '#ff9a3d',
+export const SITE_TYPES = {
+  anomaly: { label: 'ANOMALY', color: '#c084fc', base: 220 },
+  wreck: { label: 'WRECK', color: '#f59e0b', base: 180 },
+  outpost: { label: 'OUTPOST', color: '#38bdf8', base: 120 },
+  'ice field': { label: 'ICE FIELD', color: '#7dd3fc', base: 150 },
+  relic: { label: 'RELIC', color: '#facc15', base: 400 },
+  cache: { label: 'CACHE', color: '#a3e635', base: 160 },
+  'asteroid field': { label: 'ASTEROIDS', color: '#a8a29e', base: 140 },
+  comet: { label: 'COMET', color: '#e0f2fe', base: 170 },
+  station: { label: 'STATION', color: '#f472b6', base: 200 },
+  beacon: { label: 'BEACON', color: '#fda4af', base: 130 },
 };
+export const SITE_TYPE_ORDER = ['anomaly', 'wreck', 'outpost', 'ice field', 'relic',
+  'cache', 'asteroid field', 'comet', 'station', 'beacon'];
+
+export const SITE_NAMES = [
+  'Whisper', 'Lantern', 'Hollow', 'Ember', 'Pale', 'Drift', 'Cinder', 'Halo',
+  'Sable', 'Vigil', 'Tide', 'Ashen', 'Gilt', 'Frost', 'Rook', 'Sable-2',
+];
+
+// Contracts: id, name, kind, target, deadline (mission seconds), reward credits.
+export const CONTRACTS = [
+  { id: 'c01', name: 'NINE SYSTEMS', kind: 'chart', target: 9, deadline: 1500, reward: 900 },
+  { id: 'c02', name: 'RELIC SEEKER', kind: 'relic', target: 1, deadline: 900, reward: 600 },
+  { id: 'c03', name: 'TWIN RELICS', kind: 'relic', target: 2, deadline: 1500, reward: 1200 },
+  { id: 'c04', name: 'GRAND SURVEY', kind: 'survey', target: 60, deadline: 1800, reward: 2000 },
+  { id: 'c05', name: 'FIRST LIGHT', kind: 'survey', target: 1, deadline: 300, reward: 150 },
+  { id: 'c06', name: 'ICE HARVEST', kind: 'ice', target: 40, deadline: 900, reward: 500 },
+  { id: 'c07', name: 'ORE RUN', kind: 'ore', target: 60, deadline: 900, reward: 550 },
+  { id: 'c08', name: 'DATA CACHE', kind: 'data', target: 30, deadline: 900, reward: 500 },
+  { id: 'c09', name: 'CHART BRAE', kind: 'chartSystem', target: 'BRAE', deadline: 600, reward: 300 },
+  { id: 'c10', name: 'CHART VESTA', kind: 'chartSystem', target: 'VESTA', deadline: 600, reward: 300 },
+  { id: 'c11', name: 'CHART TALON', kind: 'chartSystem', target: 'TALON', deadline: 900, reward: 350 },
+  { id: 'c12', name: 'FAR REACH', kind: 'reach', target: 'CALDER', deadline: 1200, reward: 800 },
+  { id: 'c13', name: 'STARFALL PROSPECT', kind: 'starfall', target: 1, deadline: 1200, reward: 700 },
+  { id: 'c14', name: 'DEEP SURVEY', kind: 'survey', target: 30, deadline: 1200, reward: 1000 },
+  { id: 'c15', name: 'SYSTEM MASTER', kind: 'chart', target: 12, deadline: 1800, reward: 1500 },
+  { id: 'c16', name: 'SALVAGE CREW', kind: 'wreck', target: 3, deadline: 1200, reward: 650 },
+  { id: 'c17', name: 'ANOMALY HUNTER', kind: 'anomaly', target: 5, deadline: 1200, reward: 700 },
+  { id: 'c18', name: 'VETERAN SURVEYOR', kind: 'survey', target: 45, deadline: 1800, reward: 1400 },
+];
+
+// Upgrades: id, name, cost credits, effect text.
+export const UPGRADES = [
+  { id: 'u1', name: 'FUEL TANK +50', cost: 180, desc: 'Max fuel 100 → 150' },
+  { id: 'u2', name: 'ION ENGINE +25%', cost: 220, desc: 'Thrust +25%, same burn' },
+  { id: 'u3', name: 'LONG-RANGE SCANNER', cost: 200, desc: 'Scan range +60%' },
+  { id: 'u4', name: 'SHIELD PLATING +40', cost: 240, desc: 'Max hull 100 → 140' },
+  { id: 'u5', name: 'CARGO RACKS +40', cost: 180, desc: 'Cargo 100 → 140' },
+  { id: 'u6', name: 'MINING DRILL +50%', cost: 260, desc: 'Survey yield +50%' },
+  { id: 'u7', name: 'LIFE SUPPORT', cost: 200, desc: 'Life-support burn halved' },
+  { id: 'u8', name: 'AUTOPILOT BRAKE', cost: 150, desc: 'Braking assist near targets' },
+  { id: 'u9', name: 'SURVEY SUITE', cost: 210, desc: 'Survey time 2.0s → 1.5s' },
+];
+
+export const RESCUE_COST_CREDITS = 250;
+export const RESCUE_FUEL = 50; // percent restored after a rescue
+export const REFUEL_PRICE = 4; // credits per unit of fuel at a depot

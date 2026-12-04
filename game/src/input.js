@@ -1,71 +1,59 @@
-// STARFALL PROSPECTOR — keyboard + mouse input, one object.
-// Keys are read per fixed step by main.js; edge-triggered actions
-// (scan, survey, pause...) are consumed once via `pressed`.
-const KEYS = {};
+// Keyboard + mouse input. Keys are one-shot consumed: a press fires once,
+// so Space/F/C/U/Tab can never be swallowed by a cleared key set.
+const held = {};
+const pressed = new Set();
+let mouse = { x: 0, y: 0, clicked: false, clickX: 0, clickY: 0 };
 
-export const input = {
-  thrust: false, brake: false, left: false, right: false,
-  pressed: new Set(),
-  mouse: { x: 0, y: 0, clicked: false },
+export const KEYS = {
+  up: ['ArrowUp', 'KeyW'], down: ['ArrowDown', 'KeyS'],
+  left: ['ArrowLeft', 'KeyA'], right: ['ArrowRight', 'KeyD'],
 };
 
-const KEYMAP = {
-  KeyW: 'thrust', ArrowUp: 'thrust',
-  KeyS: 'brake', ArrowDown: 'brake',
-  KeyA: 'left', ArrowLeft: 'left',
-  KeyD: 'right', ArrowRight: 'right',
-};
-
-export function bindInput(canvas) {
+export function attachInput(canvas) {
   window.addEventListener('keydown', (e) => {
-    if (e.repeat) return;
-    KEYS[e.code] = true;
-    input.pressed.add(e.code);
-    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
-      e.preventDefault();
-    }
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab'].includes(e.code)) e.preventDefault();
+    if (!held[e.code]) pressed.add(e.code);
+    held[e.code] = true;
   });
-  window.addEventListener('keyup', (e) => {
-    KEYS[e.code] = false;
-  });
-  window.addEventListener('blur', () => {
-    for (const k of Object.keys(KEYS)) KEYS[k] = false;
-  });
+  window.addEventListener('keyup', (e) => { held[e.code] = false; });
   canvas.addEventListener('mousemove', (e) => {
     const r = canvas.getBoundingClientRect();
-    input.mouse.x = ((e.clientX - r.left) / r.width) * 1280;
-    input.mouse.y = ((e.clientY - r.top) / r.height) * 800;
+    mouse.x = (e.clientX - r.left) * (canvas.width / r.width);
+    mouse.y = (e.clientY - r.top) * (canvas.height / r.height);
   });
-  canvas.addEventListener('click', () => {
-    input.mouse.clicked = true;
-    input.pressed.add('MouseClick');
+  canvas.addEventListener('click', (e) => {
+    const r = canvas.getBoundingClientRect();
+    mouse.clicked = true;
+    mouse.clickX = (e.clientX - r.left) * (canvas.width / r.width);
+    mouse.clickY = (e.clientY - r.top) * (canvas.height / r.height);
   });
 }
 
-export function pollInput() {
-  input.thrust = !!(KEYS.KeyW || KEYS.ArrowUp);
-  input.brake = !!(KEYS.KeyS || KEYS.ArrowDown);
-  input.left = !!(KEYS.KeyA || KEYS.ArrowLeft);
-  input.right = !!(KEYS.KeyD || KEYS.ArrowRight);
+// Directional state for this frame.
+export function readInput() {
+  return {
+    up: KEYS.up.some((k) => held[k]),
+    down: KEYS.down.some((k) => held[k]),
+    left: KEYS.left.some((k) => held[k]),
+    right: KEYS.right.some((k) => held[k]),
+  };
 }
 
-export function wasPressed(code) {
-  return input.pressed.has(code);
-}
-
-// Consume an edge press once: returns true the first time it is read in a
-// frame, so a key is never double-fired by screenKeys + step in one frame.
+// True once for the frame the key went down, then consumed.
 export function consume(code) {
-  if (!input.pressed.has(code)) return false;
-  input.pressed.delete(code);
-  return true;
+  if (pressed.has(code)) { pressed.delete(code); return true; }
+  return false;
 }
 
-export function keyHeld(code) {
-  return !!KEYS[code];
+// True while the key is physically held down (not one-shot).
+export function isHeld(code) { return !!held[code]; }
+
+export function consumeClick() {
+  if (mouse.clicked) {
+    mouse.clicked = false;
+    return { x: mouse.clickX, y: mouse.clickY };
+  }
+  return null;
 }
 
-export function endStep() {
-  input.pressed.clear();
-  input.mouse.clicked = false;
-}
+export function endFrame() { pressed.clear(); }
