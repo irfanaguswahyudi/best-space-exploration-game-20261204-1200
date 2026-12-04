@@ -1,41 +1,28 @@
-// STARFALL PROSPECTOR — dev-only static server. Serves this package
-// directory on http://localhost:8080 so the game can be play-tested in
-// desktop Chrome. Not part of the submission's game/; the game itself
-// needs no server and makes no network request.
+// Minimal static server for the STARFALL PROSPECTOR game, Node stdlib only.
+// Serves game/ on http://localhost:PORT (default 8000).
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { join, dirname, extname } from 'node:path';
+import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = dirname(fileURLToPath(import.meta.url));
-const types = {
-  '.html': 'text/html',
-  '.js': 'text/javascript',
-  '.mjs': 'text/javascript',
-  '.css': 'text/css',
-  '.json': 'application/json',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.png': 'image/png',
+const ROOT = join(fileURLToPath(new URL('.', import.meta.url)), 'game');
+const PORT = Number(process.env.PORT || 8000);
+
+const TYPES: Record<string, string> = {
+  '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript',
+  '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg',
 };
 
-const server = createServer(async (req, res) => {
+createServer(async (req, res) => {
   try {
-    const path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
-    const file = join(root, path === '/' ? 'game/index.html' : path);
-    if (!file.startsWith(root)) {
-      res.writeHead(403);
-      res.end();
-      return;
-    }
+    let p = decodeURIComponent(new URL(req.url || '/', 'http://x').pathname);
+    if (p === '/') p = '/index.html';
+    const file = normalize(join(ROOT, p));
+    if (!file.startsWith(ROOT)) { res.writeHead(403); res.end('forbidden'); return; }
     const data = await readFile(file);
-    res.writeHead(200, { 'content-type': types[extname(file)] || 'application/octet-stream' });
+    res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream' });
     res.end(data);
   } catch {
-    res.writeHead(404);
-    res.end('not found');
+    res.writeHead(404); res.end('not found');
   }
-});
-
-const port = Number(process.env.PORT || 8080);
-server.listen(port, () => console.log(`STARFALL PROSPECTOR dev server: http://localhost:${port}/`));
+}).listen(PORT, () => console.log(`STARFALL PROSPECTOR on http://localhost:${PORT}`));

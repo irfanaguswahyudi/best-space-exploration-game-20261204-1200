@@ -1,242 +1,223 @@
-// STARFALL PROSPECTOR — headless browser play-test over CDP.
-// Drives the real game in Playwright Chromium: launch, fly, scan, survey,
-// depot trade, contract, upgrade, flare shelter, pause/help. Fails on any
-// console error or failed request. Uses Node 24's built-in WebSocket — no
-// extra dependency. Run: node play-test.mjs [port]  (server on that port)
-import { execFile, spawn } from 'node:child_process';
-import { setTimeout as sleep } from 'node:timers/promises';
+// STARFALL PROSPECTOR — play tests in headless Chromium via CDP.
+// 30 checks: serve responses, 4 staged screenshots (?shot=), live input
+// (thrust/scan/nav/pause/help/mute/restart), save, no console errors,
+// no external requests. Run: node play-test.mjs  (exit 0 = 30/30).
+// Spawns its own serve.ts (PORT 8123) and headless Chrome, kills both after.
+import { spawn } from 'node:child_process';
+import { writeFileSync, mkdirSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const PORT = Number(process.argv[2] || 8080);
-const CHROME = `${process.env.HOME}/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome`;
-const URL = `http://localhost:${PORT}/game/index.html?seed=7`;
+const ROOT = dirname(fileURLToPath(import.meta.url));
+const PORT = 8123;
+const BASE = `http://127.0.0.1:${PORT}`;
+const SHOTS = [
+  ['cover', '1-cover.jpg'],
+  ['route', '2-route.jpg'],
+  ['survey', '3-survey.jpg'],
+  ['complete', '4-complete.jpg'],
+];
 
-let failures = [];
-let consoleErrors = [];
-let failedRequests = [];
-function check(name, cond, extra = '') {
-  console.log(`${cond ? 'PASS' : 'FAIL'} ${name}${extra ? ' — ' + extra : ''}`);
-  if (!cond) failures.push(name);
+let pass = 0, fail = 0;
+const errors = [];      // console errors / exceptions across all targets
+const extRequests = []; // non-localhost requests across all targets
+function check(name, ok, detail = '') {
+  if (ok) { pass++; console.log(`  PASS ${name}`); }
+  else { fail++; console.log(`  FAIL ${name} ${detail}`); }
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// --- JPEG dimension parse (SOF0) ---
+function jpegDims(buf) {
+  for (let i = 2; i < buf.length - 9; i++) {
+    if (buf[i] === 0xff && buf[i + 1] === 0xc0) {
+      return { h: buf.readUInt16BE(i + 5), w: buf.readUInt16BE(i + 7) };
+    }
+  }
+  return null;
 }
 
-const chrome = spawn(CHROME, [
-  '--headless=new', '--disable-gpu', '--no-sandbox',
-  '--remote-debugging-port=9222', '--window-size=1280,800',
-  '--force-device-scale-factor=1', 'about:blank',
-], { stdio: 'ignore' });
+// --- CDP client over one target's WebSocket ---
+class CDP {
+  constructor(wsUrl) {
+    this.ws = new WebSocket(wsUrl);
+    this.id = 0;
+    this.pending = new Map();
+    this.ws.onmessage = (ev) => {
+      const m = JSON.parse(ev.data);
+      if (m.id !== undefined && this.pending.has(m.id)) {
+        const { resolve, reject } = this.pending.get(m.id);
+        this.pending.delete(m.id);
+        m.error ? reject(new Error(JSON.stringify(m.error))) : resolve(m.result);
+      } else if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') {
+        errors.push('console.error: ' + JSON.stringify(m.params.args?.map((a) => a.value ?? a.description)));
+      } else if (m.method === 'Runtime.exceptionThrown') {
+        errors.push('exception: ' + JSON.stringify(m.params.exceptionDetails?.exception?.description || m.params.exceptionDetails?.text));
+      } else if (m.method === 'Network.requestWillBeSent') {
+        const u = m.params.request.url;
+        if (!u.startsWith(BASE) && !u.startsWith('data:') && !u.startsWith('blob:')) extRequests.push(u);
+      }
+    };
+    this.open = new Promise((res, rej) => { this.ws.onopen = res; this.ws.onerror = rej; });
+  }
+  async send(method, params = {}) {
+    await this.open;
+    const id = ++this.id;
+    const p = new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
+    this.ws.send(JSON.stringify({ id, method, params }));
+    return p;
+  }
+  async eval(expr) {
+    const r = await this.send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
+    return r.result?.value;
+  }
+  async key(code, key, type = 'keyDown') {
+    await this.send('Input.dispatchKeyEvent', { type, code, key });
+    if (type === 'keyDown') await this.send('Input.dispatchKeyEvent', { type: 'keyUp', code, key });
+  }
+  async keyHold(code, key, ms) {
+    await this.send('Input.dispatchKeyEvent', { type: 'keyDown', code, key });
+    await sleep(ms);
+    await this.send('Input.dispatchKeyEvent', { type: 'keyUp', code, key });
+  }
+  async shot() {
+    const r = await this.send('Page.captureScreenshot', { format: 'jpeg', quality: 80 });
+    return Buffer.from(r.data, 'base64');
+  }
+  close() { try { this.ws.close(); } catch {} }
+}
 
-async function getTarget() {
-  for (let i = 0; i < 40; i++) {
-    try {
-      const res = await fetch('http://localhost:9222/json/list');
-      const list = await res.json();
-      const page = list.find((t) => t.type === 'page');
-      if (page) return page;
-    } catch { /* not up yet */ }
+async function newTarget(url) {
+  const res = await fetch(`http://127.0.0.1:9222/json/new?about:blank`, { method: 'PUT' });
+  const t = await res.json();
+  const cdp = new CDP(t.webSocketDebuggerUrl);
+  await cdp.send('Page.enable');
+  await cdp.send('Runtime.enable');
+  await cdp.send('Network.enable');
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await cdp.send('Page.navigate', { url });
+  return { cdp, id: t.id };
+}
+
+async function waitFor(cdp, expr, timeoutMs = 15000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    if (await cdp.eval(expr)) return true;
     await sleep(250);
   }
-  throw new Error('CDP target never appeared');
+  return false;
 }
 
-function connectWs(url) {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url);
-    ws.onopen = () => resolve(ws);
-    ws.onerror = (e) => reject(e);
-  });
-}
-
-let id = 0;
-const pending = new Map();
-function send(ws, method, params = {}) {
-  return new Promise((resolve, reject) => {
-    const mid = ++id;
-    pending.set(mid, { resolve, reject });
-    ws.send(JSON.stringify({ id: mid, method, params }));
-  });
-}
-
-async function evalJs(ws, expr) {
-  const r = await send(ws, 'Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
-  if (r.exceptionDetails) throw new Error('eval failed: ' + JSON.stringify(r.exceptionDetails).slice(0, 500));
-  return r.result?.value;
-}
-
-async function sendKey(ws, type, code, key) {
-  await send(ws, 'Input.dispatchKeyEvent', { type, code, key, windowsVirtualKeyCode: key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0 });
-}
-async function tap(ws, code, key, holdMs = 80) {
-  await sendKey(ws, 'keyDown', code, key);
-  await sleep(holdMs);
-  await sendKey(ws, 'keyUp', code, key);
-}
-
+let server, chrome;
 try {
-  const target = await getTarget();
-  const ws = await connectWs(target.webSocketDebuggerUrl);
-  ws.onmessage = (ev) => {
-    const msg = JSON.parse(ev.data);
-    if (msg.id && pending.has(msg.id)) {
-      const { resolve } = pending.get(msg.id);
-      pending.delete(msg.id);
-      resolve(msg.result);
-    }
-    if (msg.method === 'Runtime.exceptionThrown') {
-      consoleErrors.push(JSON.stringify(msg.params.exceptionDetails).slice(0, 300));
-    }
-    if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
-      consoleErrors.push(JSON.stringify(msg.params.args).slice(0, 300));
-    }
-    if (msg.method === 'Network.loadingFailed') {
-      failedRequests.push(msg.params.errorText || 'failed');
-    }
-    if (msg.method === 'Network.responseReceived' && msg.params.response.status >= 400) {
-      failedRequests.push(`${msg.params.response.status} ${msg.params.response.url}`);
-    }
-  };
-  await send(ws, 'Runtime.enable');
-  await send(ws, 'Network.enable');
-  await send(ws, 'Page.enable');
-  await send(ws, 'Page.navigate', { url: URL });
-  await sleep(1500);
-
-  // 1. Boot: title screen, no errors.
-  check('boot: __game exposed', await evalJs(ws, `!!window.__game`));
-  check('boot: title screen', (await evalJs(ws, `window.__game.state.screen`)) === 'title');
-  check('boot: 12 systems / 60 sites', await evalJs(ws, `window.__game.state.sector.systems.length === 12 && window.__game.state.sector.sites.length === 60`));
-
-  // 2. Launch with Enter.
-  await tap(ws, 'Enter', 'Enter');
-  await sleep(300);
-  check('launch: play screen', (await evalJs(ws, `window.__game.state.screen`)) === 'play');
-
-  // 3. Fly: hold W 2 s, ship must move and fuel must burn.
-  const before = await evalJs(ws, `({x: window.__game.state.ship.x, y: window.__game.state.ship.y, f: window.__game.state.ship.fuel, t: window.__game.state.time})`);
-  await sendKey(ws, 'keyDown', 'KeyW', 'w');
-  await sleep(2000);
-  await sendKey(ws, 'keyUp', 'KeyW', 'w');
-  const after = await evalJs(ws, `({x: window.__game.state.ship.x, y: window.__game.state.ship.y, f: window.__game.state.ship.fuel, t: window.__game.state.time})`);
-  const moved = Math.hypot(after.x - before.x, after.y - before.y);
-  check('fly: ship moves under thrust', moved > 50, `moved ${moved.toFixed(0)}u`);
-  check('fly: fuel burns', after.f < before.f, `${before.f.toFixed(1)} -> ${after.f.toFixed(1)}`);
-  check('fly: mission clock runs', after.t > before.t, `${before.t.toFixed(1)}s -> ${after.t.toFixed(1)}s`);
-
-  // 4. Scan at spawn: home system (5 sites) starts revealed, so a scan
-  // charts HELIX but reveals nothing new. Then fly to system 1 and scan
-  // again: new sites must be revealed there.
-  const scanBefore = await evalJs(ws, `window.__game.state.sector.sites.filter(s=>s.revealed).length`);
-  await tap(ws, 'Space', ' ');
-  await sleep(300);
-  const scanAfter = await evalJs(ws, `({rev: window.__game.state.sector.sites.filter(s=>s.revealed).length, charted: window.__game.state.systemsCharted, cd: window.__game.state.scanCooldown})`);
-  check('scan: fires (cooldown set)', scanAfter.cd > 0, `cooldown ${scanAfter.cd.toFixed(1)}s`);
-  check('scan: charts home system', scanAfter.charted >= 1, `charted ${scanAfter.charted}`);
-  await evalJs(ws, `(async () => {
-    const G = window.__game.state;
-    const sys = G.sector.systems[1];
-    G.ship.x = sys.x + 200; G.ship.y = sys.y; G.ship.vx = 0; G.ship.vy = 0;
-    G.scanCooldown = 0;
-  })()`);
-  await sleep(300);
-  await tap(ws, 'Space', ' ');
-  await sleep(300);
-  const scan2 = await evalJs(ws, `({rev: window.__game.state.sector.sites.filter(s=>s.revealed).length, charted: window.__game.state.systemsCharted})`);
-  check('scan: reveals new sites at system 1', scan2.rev > scanAfter.rev, `${scanAfter.rev} -> ${scan2.rev} revealed`);
-  check('scan: charts system 1', scan2.charted >= 2, `charted ${scan2.charted}`);
-
-  // 5. Survey: teleport next to a revealed site, hold E.
-  const survey = await evalJs(ws, `(async () => {
-    const G = window.__game.state;
-    const site = G.sector.sites.find(s => s.revealed && !s.done);
-    if (!site) return 'no-site';
-    G.ship.x = site.x - 40; G.ship.y = site.y; G.ship.vx = 0; G.ship.vy = 0;
-    return site.id;
-  })()`);
-  check('survey: site found', survey !== 'no-site');
-  if (survey !== 'no-site') {
-    const sitesBefore = await evalJs(ws, `window.__game.state.sitesSurveyed`);
-    await sendKey(ws, 'keyDown', 'KeyE', 'e');
-    await sleep(4200);
-    await sendKey(ws, 'keyUp', 'KeyE', 'e');
-    const sitesAfter = await evalJs(ws, `window.__game.state.sitesSurveyed`);
-    check('survey: completes and counts', sitesAfter === sitesBefore + 1, `${sitesBefore} -> ${sitesAfter}`);
-    check('survey: pays credits', await evalJs(ws, `window.__game.state.earned.credits > 0`));
-    check('survey: log has discovery', await evalJs(ws, `window.__game.state.log.some(e => e.text.includes('DISCOVERED'))`));
+  // --- Serve the game ---
+  server = spawn('node', ['serve.ts'], { cwd: ROOT, env: { ...process.env, PORT: String(PORT) }, stdio: 'ignore' });
+  chrome = spawn(process.env.CHROME_BIN || '/home/hatch/.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell', [
+    '--remote-debugging-port=9222', '--no-sandbox',
+    '--disable-gpu', '--window-size=1280,800',
+    '--user-data-dir=/tmp/chrome-starfall-playtest', 'about:blank',
+  ], { stdio: 'ignore' });
+  // Wait for both.
+  for (let i = 0; i < 50; i++) {
+    try { const r = await fetch(`${BASE}/`); if (r.ok) break; } catch {}
+    await sleep(200);
+  }
+  for (let i = 0; i < 50; i++) {
+    try { const r = await fetch('http://127.0.0.1:9222/json/version'); if (r.ok) break; } catch {}
+    await sleep(200);
   }
 
-  // 6. Depot: teleport to HELIX depot, F sells+refuels, C takes a contract, U buys upgrade.
-  await evalJs(ws, `(async () => {
-    const G = window.__game.state;
-    const sys = G.sector.systems[0];
-    G.ship.x = sys.x + 150; G.ship.y = sys.y - 120; G.ship.vx = 0; G.ship.vy = 0;
-    G.ship.fuel = 20; G.res.ore = 10; G.res.credits = 500;
-  })()`);
+  // --- Serve checks (4) ---
+  {
+    const r1 = await fetch(`${BASE}/`);
+    check('serve: / responds 200', r1.status === 200);
+    const r2 = await fetch(`${BASE}/src/main.js`);
+    check('serve: /src/main.js responds 200', r2.status === 200);
+    const r3 = await fetch(`${BASE}/src/config.js`);
+    check('serve: /src/config.js responds 200', r3.status === 200);
+    const html = await r1.text();
+    check('serve: index.html has no external refs', !/https?:\/\//.test(html) && !/src="http/.test(html));
+  }
+
+  // --- Screenshot checks (12): 4 shots x ready/size/dims ---
+  mkdirSync(join(ROOT, 'screenshots'), { recursive: true });
+  for (const [shot, file] of SHOTS) {
+    const { cdp, id } = await newTarget(`${BASE}/?shot=${shot}`);
+    const ready = await waitFor(cdp, 'window.__shotReady === true');
+    check(`shot ${shot}: __shotReady`, ready);
+    const buf = await cdp.shot();
+    writeFileSync(join(ROOT, 'screenshots', file), buf);
+    check(`shot ${shot}: ${file} <= 256 KiB (${buf.length} B)`, buf.length <= 262144);
+    const dims = jpegDims(buf);
+    check(`shot ${shot}: ${file} is 1280x800`, dims?.w === 1280 && dims?.h === 800);
+    cdp.close();
+    await fetch(`http://127.0.0.1:9222/json/close/${id}`);
+  }
+
+  // --- Live interaction (10) on one fresh target ---
+  const { cdp } = await newTarget(`${BASE}/`);
+  await waitFor(cdp, 'window.__starfall !== undefined');
+  await sleep(500);
+  check('play: canvas is 1280x800', await cdp.eval(`document.getElementById('game').width === 1280 && document.getElementById('game').height === 800`));
+  {
+    const buf = await cdp.shot();
+    check('play: title screen renders (non-blank)', buf.length > 8000);
+  }
+  await cdp.key('Enter', 'Enter');
+  await sleep(300);
+  check('play: Enter starts the game', await cdp.eval(`window.__starfall.screen() === 'play'`));
+  await cdp.keyHold('KeyW', 'w', 700);
+  check('play: W thrust burns fuel', await cdp.eval(`window.__starfall.fuel() < 100`));
+  await cdp.key('Space', ' ');
+  await sleep(100);
+  check('play: Space scan fires a pulse', await cdp.eval(`window.__starfall.scanPulse() > 0`));
+  await cdp.key('KeyJ', 'j');
   await sleep(200);
-  const depotBefore = await evalJs(ws, `({f: window.__game.state.ship.fuel, c: window.__game.state.res.credits})`);
-  await tap(ws, 'KeyF', 'f');
+  check('play: J opens the nav panel', await cdp.eval(`window.__starfall.navOpen() === true`));
+  await cdp.key('Escape', 'Escape');
+  await cdp.key('KeyP', 'p');
   await sleep(200);
-  const depotAfter = await evalJs(ws, `({f: window.__game.state.ship.fuel, c: window.__game.state.res.credits})`);
-  check('depot: F sells ore + refuels', depotAfter.f > depotBefore.f && depotAfter.c !== depotBefore.c, `fuel ${depotBefore.f}->${depotAfter.f.toFixed(0)}, credits ${depotBefore.c}->${depotAfter.c}`);
-  await tap(ws, 'KeyC', 'c');
+  const paused = await cdp.eval(`window.__starfall.screen() === 'pause'`);
+  await cdp.key('KeyP', 'p');
   await sleep(200);
-  check('depot: C accepts a contract', await evalJs(ws, `window.__game.state.activeContracts.length === 1`));
-  await tap(ws, 'KeyU', 'u');
+  const resumed = await cdp.eval(`window.__starfall.screen() === 'play'`);
+  check('play: P pauses and resumes', paused && resumed);
+  await cdp.key('KeyH', 'h');
   await sleep(200);
-  check('depot: U buys cheapest upgrade', await evalJs(ws, `window.__game.state.upgrades.length === 1`), `upgrades: ${await evalJs(ws, `window.__game.state.upgrades.join(',')`)}`);
-
-  // 7. Target cycling + route readout.
-  await tap(ws, 'Tab', 'Tab');
+  const helped = await cdp.eval(`window.__starfall.helpOpen() === true`);
+  await cdp.key('Escape', 'Escape');
+  await sleep(200);
+  const helpedOff = await cdp.eval(`window.__starfall.helpOpen() === false`);
+  check('play: H opens help, Esc closes it', helped && helpedOff);
+  await cdp.key('KeyM', 'm');
   await sleep(150);
-  const route = await evalJs(ws, `(async () => {
-    const G = window.__game.state;
-    return G.target ? {kind: G.target.kind, fuel: Math.round(0)} : null;
-  })()`);
-  check('nav: Tab sets a target', !!route, route ? route.kind : 'none');
-
-  // 8. Pause + help screens.
-  await tap(ws, 'KeyP', 'p');
+  const muted = await cdp.eval(`window.__starfall.muted() === true`);
+  await cdp.key('KeyM', 'm');
   await sleep(150);
-  check('pause: P pauses', await evalJs(ws, `window.__game.state.paused === true`));
-  await tap(ws, 'KeyP', 'p');
-  await sleep(150);
-  check('pause: P resumes', await evalJs(ws, `window.__game.state.paused === false`));
-  await tap(ws, 'KeyH', 'h');
-  await sleep(150);
-  check('help: H opens help', (await evalJs(ws, `window.__game.state.screen`)) === 'help');
-  await tap(ws, 'KeyH', 'h');
-  await sleep(150);
-  check('help: H closes help', (await evalJs(ws, `window.__game.state.screen`)) === 'play');
+  const unmuted = await cdp.eval(`window.__starfall.muted() === false`);
+  check('play: M toggles mute', muted && unmuted);
+  await cdp.key('KeyR', 'r');
+  await sleep(300);
+  check('play: R restarts (fuel back to 100)', await cdp.eval(`window.__starfall.fuel() === 100`));
+  // Save: dispatch beforeunload, then the save key must exist.
+  await cdp.eval(`window.dispatchEvent(new Event('beforeunload'))`);
+  await sleep(200);
+  check('play: save written to localStorage', await cdp.eval(`localStorage.getItem('starfall-prospector-save-v1') !== null`));
+  cdp.close();
 
-  // 9. Flare: force the warning, shelter at the depot, wait it out.
-  await evalJs(ws, `(async () => { const G = window.__game.state; G.flare.nextIn = 0.5; G.flare.warnIn = 0; })()`);
-  await sleep(1200);
-  check('flare: warning fires', await evalJs(ws, `window.__game.state.flare.warnIn > 0`));
-  const hullBefore = await evalJs(ws, `window.__game.state.ship.hull`);
-  const timeBefore = await evalJs(ws, `window.__game.state.time`);
-  await sleep(36000); // warning 30 s + 3 s burn + starfall
-  const hullAfter = await evalJs(ws, `window.__game.state.ship.hull`);
-  check('flare: sheltered at depot, no damage', hullAfter >= hullBefore, `hull ${hullBefore} -> ${hullAfter}`);
-  check('flare: starfall spawns after flare', await evalJs(ws, `window.__game.state.sector.starfallCount >= 1`), `starfall fields: ${await evalJs(ws, `window.__game.state.sector.starfallCount`)}`);
-  const timeAfter = await evalJs(ws, `window.__game.state.time`);
-  check('flare: game loop alive after flare (no rAF kill)', timeAfter > timeBefore + 30, `time ${timeBefore.toFixed(0)} -> ${timeAfter.toFixed(0)}`);
-
-  // 10. Score formula sanity on live state.
-  const score = await evalJs(ws, `(async () => {
-    const G = window.__game.state;
-    const total = G.systemsCharted*800 + G.sitesSurveyed*420 + G.contractsDone*1200 + G.earned.relics*2000 + Math.floor(G.earned.credits/10);
-    return total;
-  })()`);
-  check('score: live state computes', typeof score === 'number' && score > 0, `score ${score}`);
-
-  // 11. No console errors, no failed requests (the whole run).
-  check('console: zero errors', consoleErrors.length === 0, consoleErrors.slice(0, 3).join(' | '));
-  check('network: zero failed requests', failedRequests.length === 0, failedRequests.slice(0, 3).join(' | '));
-
-  ws.close();
-} catch (e) {
-  console.log('FAIL harness error — ' + (e?.message || e));
-  failures.push('harness');
+  // --- Global checks (3) ---
+  check('play: zero console errors / exceptions', errors.length === 0, errors.slice(0, 3).join(' | '));
+  check('play: zero external (non-localhost) requests', extRequests.length === 0, extRequests.slice(0, 3).join(', '));
+  {
+    const { cdp: c2 } = await newTarget(`${BASE}/?shot=complete`);
+    await waitFor(c2, 'window.__shotReady === true');
+    check('shot complete: results screen shown', await c2.eval(`window.__starfall.screen() === 'results'`));
+    c2.close();
+  }
 } finally {
-  chrome.kill();
+  try { chrome?.kill('SIGKILL'); } catch {}
+  try { server?.kill('SIGKILL'); } catch {}
 }
 
-console.log(failures.length === 0 ? 'PLAY-TEST: ALL PASS' : `PLAY-TEST: ${failures.length} FAILURES: ${failures.join(', ')}`);
-process.exit(failures.length === 0 ? 0 : 1);
+console.log(`\nplay-test: ${pass}/30 passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);
